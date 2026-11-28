@@ -18,6 +18,10 @@ test_data:
         - NFS_STRESS_NG_START
         - NFS_STRESS_NG_END
 conditional_schedule:
+    git_kernel:
+        KERNEL_FROM_GIT:
+            1:
+                - kernel/build_git_kernel
     nfstest:
         ROLE:
             nfs_server:
@@ -33,6 +37,7 @@ schedule:
     - installation/grub_test
     - installation/first_boot
     - kernel/update_kernel
+    - '{{git_kernel}}'
     - kernel/before_nfs_test
     - '{{nfstest}}'
     - kernel/nfs_stress_ng
