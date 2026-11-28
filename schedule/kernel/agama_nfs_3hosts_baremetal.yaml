@@ -7,7 +7,7 @@ description:    >
 vars:
     INST_AUTO: agama_auto/sle_default_ipmi.jsonnet
     LTP_BAREMETAL: '1'
-    NFS_STRESS_NG_INSTANCES: '8'
+    NFS_STRESS_NG_INSTANCES: '24'
 test_data:
     <<: !include test_data/kernel/multimachine/nfs_3hosts.yaml
     multimachine_barriers:
