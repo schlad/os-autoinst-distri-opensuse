@@ -95,6 +95,20 @@ sub run {
     # provision NFS server(s) of various types
     install_package('nfs-kernel-server', trup_apply => 1);
 
+    # optionally put the exports on their own loop-mounted file system
+    if (my $fstype = get_var('NFS_EXPORT_FSTYPE')) {
+        my %mkfs_force = (xfs => '-f', ext4 => '-F');
+        die "NFS_EXPORT_FSTYPE: unsupported file system '$fstype'" unless $mkfs_force{$fstype};
+        my $base = get_var('NFS_EXPORT_BASE', '/var/lib/nfs-tests');
+        my $image = '/var/lib/nfs-export.img';
+        install_package('xfsprogs', trup_apply => 1) if $fstype eq 'xfs';
+        assert_script_run("mkdir -p $base");
+        assert_script_run('truncate -s ' . get_var('NFS_EXPORT_FS_SIZE', '100G') . " $image");
+        assert_script_run("mkfs.$fstype $mkfs_force{$fstype} $image");
+        assert_script_run("mount -o loop $image $base");
+        record_info('EXPORT FS', script_output("findmnt $base"));
+    }
+
     # configure our exports
     if ($kernel_nfs3 == 1) {
         record_info('INFO', 'Kernel has support for NFSv3');
@@ -276,6 +290,24 @@ Defaults to unset.
 Comma separated Kerberos security flavors to export and test. Set the same
 value on the client.
 Defaults to C<krb5,krb5i,krb5p>.
+
+=head2 NFS_EXPORT_FSTYPE
+
+Create a sparse image file of this type (C<xfs> or C<ext4>), loop mount it on
+C<NFS_EXPORT_BASE> and create the exports there, so the exported file system
+is not the root file system. Only useful when the export paths are below
+C<NFS_EXPORT_BASE>, as the defaults are.
+Defaults to unset: the exports are created on the root file system.
+
+=head2 NFS_EXPORT_BASE
+
+Mount point for C<NFS_EXPORT_FSTYPE>.
+Defaults to C</var/lib/nfs-tests>.
+
+=head2 NFS_EXPORT_FS_SIZE
+
+Size of the sparse image for C<NFS_EXPORT_FSTYPE>.
+Defaults to C<100G>.
 
 =head2 NFS_OPTIONS
 
