@@ -54,6 +54,10 @@ sub run {
     $self->wait_boot_past_bootloader;
 }
 
+sub test_flags {
+    return {fatal => 1};
+}
+
 sub post_fail_hook {
     my $self = @_;
     upload_logs('/tmp/kernelbuild.log');
