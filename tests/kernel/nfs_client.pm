@@ -77,6 +77,7 @@ sub run {
     my $local_nfs4_krb5 = get_var('NFS_LOCAL_NFS4_KRB5', '/var/lib/nfs-tests/localNFS4krb5');
     my $local_nfs4_krb5_async = get_var('NFS_LOCAL_NFS4_KRB5_ASYNC', '/var/lib/nfs-tests/localNFS4krb5async');
     my $multipath = get_var('NFS_MULTIPATH', '0');
+    my $nfs4_vers = get_var('NFS_MOUNT_NFS4_VERS', '4');
 
     # check kernel config options and set the variables
     my $kernel_nfs3 = 0;
@@ -128,8 +129,9 @@ sub run {
     if ($kernel_nfs4 == 1) {
         record_info('INFO', 'Kernel has support for NFSv4');
         assert_script_run("mkdir -p $local_nfs4 $local_nfs4_async");
-        assert_script_run("mount -t nfs -o nfsvers=4,sync $server_node:$nfs_mount_nfs4 $local_nfs4");
-        assert_script_run("mount -t nfs -o nfsvers=4 $server_node:$nfs_mount_nfs4_async $local_nfs4_async");
+        assert_script_run("mount -t nfs -o nfsvers=$nfs4_vers,sync $server_node:$nfs_mount_nfs4 $local_nfs4");
+        assert_script_run("mount -t nfs -o nfsvers=$nfs4_vers $server_node:$nfs_mount_nfs4_async $local_nfs4_async");
+        record_info('NFSv4 MOUNTS', script_output("grep ' nfs4 ' /proc/mounts"));
     } else {
         record_info('INFO', 'Kernel has no support for NFSv4, skipping NFSv4tests');
     }
@@ -313,6 +315,12 @@ flavors. Defaults to C</var/lib/nfs-tests/localNFS4krb5async>.
 
 When set to C<1>, enables multipath for NFS mounts.
 Defaults to C<0>.
+
+=head2 NFS_MOUNT_NFS4_VERS
+
+C<nfsvers> mount option for the NFSv4 mounts, e.g. C<4.0> to test without
+NFSv4.1 sessions. Kerberos mounts are not affected.
+Defaults to C<4>: the highest NFSv4 minor version both sides support.
 
 =head1 Barriers
 

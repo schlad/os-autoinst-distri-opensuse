@@ -149,6 +149,7 @@ sub run {
     systemctl("enable nfs-server --now");
     systemctl("restart nfs-server");
     systemctl("is-active nfs-server");
+    record_info('NFSD VERSIONS', script_output('cat /proc/fs/nfsd/versions', proceed_on_failure => 1));
 
     record_info("RPC", script_output("rpcinfo"));
     record_info("NFS config", script_output("cat /etc/sysconfig/nfs"));
