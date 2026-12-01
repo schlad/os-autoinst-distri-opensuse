@@ -75,6 +75,7 @@ sub client {
     my $stressor_timeout = get_var('NFS_STRESS_NG_TIMEOUT') // 3;
     my $instances = get_var('NFS_STRESS_NG_INSTANCES', -1);
     my $exclude = get_var('NFS_STRESS_NG_EXCLUDE');
+    my $pcap_secs = get_var('NFS_STRESS_NG_PCAP');
     # allow to override the default exports
     my $exports = get_var('NFS_STRESS_EXPORTS');
     my @paths = $exports ? split(/,/, $exports) : ($local_nfs4, $local_nfs4_async);
@@ -100,6 +101,7 @@ sub client {
     }
 
     install_package('stress-ng', trup_continue => 1, trup_apply => 1);
+    install_package('tcpdump', trup_continue => 1, trup_apply => 1) if $pcap_secs;
 
     select_user_serial_terminal;
     assert_script_run("stress-ng --class 'filesystem?'");
@@ -108,8 +110,17 @@ sub client {
 
     my $result = 0;
     foreach my $path (@paths) {
-        assert_script_run("mkdir -p $path$client_dir && cd $path$client_dir");
         my ($dirname) = $path =~ m|([^/]+)$|;
+        if ($pcap_secs) {
+            # stressors run in alphabetical order, so the start of the run
+            # covers the first ones (access); tcpdump needs root
+            select_serial_terminal;
+            script_run("(timeout $pcap_secs tcpdump -i any -s 1024 -U -w /tmp/nfs_${dirname}.pcap port 2049 " .
+                  "> /tmp/tcpdump_${dirname}.log 2>&1 &)");
+            script_run('sleep 2');
+            select_user_serial_terminal;
+        }
+        assert_script_run("mkdir -p $path$client_dir && cd $path$client_dir");
         my $yaml = "/tmp/stress-ng_${dirname}.yaml";
         my $log = "/tmp/stress-ng_${dirname}.log";
 
@@ -148,6 +159,17 @@ sub client {
     }
 
     select_serial_terminal;
+    if ($pcap_secs) {
+        record_info('PCAP', script_output('ls -l /tmp/nfs_*.pcap; cat /tmp/tcpdump_*.log', proceed_on_failure => 1));
+        # keep openQA storage for the runs that matter
+        if ($result != 0) {
+            my $pcaps = script_output('ls /tmp/nfs_*.pcap 2>/dev/null', proceed_on_failure => 1);
+            foreach my $pcap (grep { m{^/tmp/nfs_} } split ' ', $pcaps) {
+                script_run("gzip -1 -f $pcap", timeout => 300);
+                upload_logs("$pcap.gz", failok => 1, timeout => 600);
+            }
+        }
+    }
     script_run('nfsstat');
 }
 
@@ -240,6 +262,14 @@ limit of C<NFS_STRESS_NG_TIMEOUT> times 200 seconds per export.
 Comma-separated list of C<stress-ng> stressors to skip, passed directly to
 C<--exclude>. Excluded stressors are not run even if they belong to the
 C<filesystem> class.
+
+=head2 NFS_STRESS_NG_PCAP
+
+Client only. When set to a number of seconds, capture NFS traffic (port 2049,
+first 1024 bytes of each packet) with C<tcpdump> for that long from the start
+of each stress-ng run. Stressors run in alphabetical order, so the capture
+covers the first ones, e.g. C<access>. The captures are uploaded gzipped only
+when stress-ng reports a failure. Defaults to unset: no capture.
 
 =head1 Barriers
 
