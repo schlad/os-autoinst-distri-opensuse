@@ -76,6 +76,8 @@ sub client {
     my $instances = get_var('NFS_STRESS_NG_INSTANCES', -1);
     my $exclude = get_var('NFS_STRESS_NG_EXCLUDE');
     my $pcap_secs = get_var('NFS_STRESS_NG_PCAP');
+    my $trace_kb = get_var('NFS_STRESS_NG_TRACE');
+    my $tracefs = '/sys/kernel/tracing';
     my $access_loop = get_var('NFS_STRESS_NG_ACCESS_LOOP');
     # the schedule YAML sets NFS_STRESS_NG_INSTANCES, which overrides the job
     my $access_instances = get_var('NFS_STRESS_NG_ACCESS_INSTANCES', $instances);
@@ -127,6 +129,18 @@ sub client {
             script_run('sleep 2');
             select_user_serial_terminal;
         }
+        if ($trace_kb) {
+            # session slot and RPC transmit events, to find a reused seqid;
+            # the per-CPU ring keeps the newest events, so it ends at the failure
+            my @events = qw(nfs4/nfs4_setup_sequence nfs4/nfs4_sequence_done nfs4/nfs4_setattr
+              sunrpc/xprt_transmit sunrpc/rpc_task_signalled sunrpc/rpc_task_call_done sunrpc/rpc_task_end);
+            select_serial_terminal;
+            script_run("mountpoint -q $tracefs || mount -t tracefs nodev $tracefs");
+            script_run("echo 0 > $tracefs/tracing_on; echo > $tracefs/trace; echo $trace_kb > $tracefs/buffer_size_kb");
+            script_run("echo 1 > $tracefs/events/$_/enable || echo 'cannot enable $_'") foreach @events;
+            script_run("echo 1 > $tracefs/tracing_on");
+            select_user_serial_terminal;
+        }
         assert_script_run("mkdir -p $path$client_dir && cd $path$client_dir");
         my $yaml = "/tmp/stress-ng_${dirname}.yaml";
         my $log = "/tmp/stress-ng_${dirname}.log";
@@ -157,6 +171,11 @@ sub client {
             }
 
             script_run($run_stress_ng, timeout => $stressor_timeout * 200);
+        }
+        if ($trace_kb) {
+            select_serial_terminal;
+            script_run("echo 0 > $tracefs/tracing_on");
+            select_user_serial_terminal;
         }
 
         my $metrics = parse_stress_ng_log($log);
@@ -195,6 +214,16 @@ sub client {
                 upload_logs("$pcap.gz", failok => 1, timeout => 600);
             }
         }
+    }
+    if ($trace_kb) {
+        record_info('Trace', script_output("cat $tracefs/set_event; grep -h -e entries -e overrun $tracefs/per_cpu/cpu*/stats | " .
+                  "awk '{s[\$1]+=\$2} END {for (k in s) print k, s[k]}'", proceed_on_failure => 1));
+        # the trace holds the last export run, which is the failing one
+        if ($result != 0) {
+            script_run("cat $tracefs/trace | gzip -1 > /tmp/nfs_trace.txt.gz", timeout => 600);
+            upload_logs('/tmp/nfs_trace.txt.gz', failok => 1, timeout => 600);
+        }
+        script_run("echo 0 > $tracefs/events/enable; echo > $tracefs/trace");
     }
     record_info('fileid', script_output("dmesg | grep -i -e 'fileid changed' -e stale || true", proceed_on_failure => 1))
       if $access_loop;
@@ -302,6 +331,17 @@ when stress-ng reports a failure. Defaults to unset: no capture.
 With C<NFS_STRESS_NG_ACCESS_LOOP>, the capture instead runs for the whole
 loop as a ring of four 200 MB files (C<.pcap0> to C<.pcap3>) and stops
 right after the loop, so it ends at the failing iteration.
+
+=head2 NFS_STRESS_NG_TRACE
+
+Client only. When set to a size in KB, trace NFSv4.1 session slot and RPC
+transmit events (C<nfs4_setup_sequence>, C<nfs4_sequence_done>,
+C<nfs4_setattr>, C<xprt_transmit>, C<rpc_task_signalled>,
+C<rpc_task_call_done>, C<rpc_task_end>) into a per-CPU ring buffer of that
+size during each stress-ng run. Tracing stops after the run, so with
+C<NFS_STRESS_NG_ACCESS_LOOP> the buffer ends at the failing iteration. The
+trace is uploaded gzipped only when stress-ng reports a failure. Defaults to
+unset: no tracing.
 
 =head2 NFS_STRESS_NG_ACCESS_LOOP
 
