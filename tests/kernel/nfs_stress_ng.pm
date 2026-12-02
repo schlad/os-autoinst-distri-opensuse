@@ -77,6 +77,8 @@ sub client {
     my $exclude = get_var('NFS_STRESS_NG_EXCLUDE');
     my $pcap_secs = get_var('NFS_STRESS_NG_PCAP');
     my $access_loop = get_var('NFS_STRESS_NG_ACCESS_LOOP');
+    # the schedule YAML sets NFS_STRESS_NG_INSTANCES, which overrides the job
+    my $access_instances = get_var('NFS_STRESS_NG_ACCESS_INSTANCES', $instances);
     # allow to override the default exports
     my $exports = get_var('NFS_STRESS_EXPORTS');
     my @paths = $exports ? split(/,/, $exports) : ($local_nfs4, $local_nfs4_async);
@@ -132,7 +134,7 @@ sub client {
         if ($access_loop) {
             # run only the access stressor, again and again, until it fails;
             # each iteration overwrites the log, so a failure leaves its own
-            my $iter = "stress-ng --access $instances --timeout $stressor_timeout " .
+            my $iter = "stress-ng --access $access_instances --timeout $stressor_timeout " .
               "--metrics-brief --log-file $log.iter > /dev/null 2>&1";
             my $loop = "i=0; rc=0; while [ \$i -lt $access_loop ]; do i=\$((i+1)); rm -f $log.iter; " .
               "$iter; rc=\$?; mv -f $log.iter $log; [ \$rc -eq 0 ] || break; done; " .
@@ -304,10 +306,17 @@ right after the loop, so it ends at the failing iteration.
 =head2 NFS_STRESS_NG_ACCESS_LOOP
 
 Client only. When set to a number N, run only the C<access> stressor, with
-C<NFS_STRESS_NG_INSTANCES> instances and C<NFS_STRESS_NG_TIMEOUT> seconds,
+C<NFS_STRESS_NG_ACCESS_INSTANCES> instances and C<NFS_STRESS_NG_TIMEOUT> seconds,
 up to N times on each export instead of the whole C<filesystem> class. The
 loop stops at the first failing iteration, whose log is kept, and the
 remaining exports are skipped. Defaults to unset: one run of the class.
+
+=head2 NFS_STRESS_NG_ACCESS_INSTANCES
+
+Number of C<access> instances in each iteration of
+C<NFS_STRESS_NG_ACCESS_LOOP>. Defaults to C<NFS_STRESS_NG_INSTANCES>. It is
+separate because a schedule YAML that sets C<NFS_STRESS_NG_INSTANCES>
+overrides the job setting.
 
 =head1 Barriers
 
