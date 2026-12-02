@@ -76,6 +76,7 @@ sub client {
     my $instances = get_var('NFS_STRESS_NG_INSTANCES', -1);
     my $exclude = get_var('NFS_STRESS_NG_EXCLUDE');
     my $pcap_secs = get_var('NFS_STRESS_NG_PCAP');
+    my $access_loop = get_var('NFS_STRESS_NG_ACCESS_LOOP');
     # allow to override the default exports
     my $exports = get_var('NFS_STRESS_EXPORTS');
     my @paths = $exports ? split(/,/, $exports) : ($local_nfs4, $local_nfs4_async);
@@ -114,8 +115,12 @@ sub client {
         if ($pcap_secs) {
             # stressors run in alphabetical order, so the start of the run
             # covers the first ones (access); tcpdump needs root
+            # with the access loop, keep a ring of 4 x 200 MB files for the
+            # whole loop instead, stopped right after a failing iteration
+            my $limit = $access_loop ? '' : "timeout $pcap_secs ";
+            my $ring = $access_loop ? '-C 200 -W 4 ' : '';
             select_serial_terminal;
-            script_run("(timeout $pcap_secs tcpdump -i any -s 1024 -U -w /tmp/nfs_${dirname}.pcap port 2049 " .
+            script_run("(${limit}tcpdump -i any -s 1024 -U ${ring}-w /tmp/nfs_${dirname}.pcap port 2049 " .
                   "> /tmp/tcpdump_${dirname}.log 2>&1 &)");
             script_run('sleep 2');
             select_user_serial_terminal;
@@ -124,16 +129,33 @@ sub client {
         my $yaml = "/tmp/stress-ng_${dirname}.yaml";
         my $log = "/tmp/stress-ng_${dirname}.log";
 
-        my $run_stress_ng = "stress-ng --verbose --sequential $instances --timeout $stressor_timeout " .
-          "--class filesystem " .
-          "--metrics-brief --yaml $yaml --log-file $log";
+        if ($access_loop) {
+            # run only the access stressor, again and again, until it fails;
+            # each iteration overwrites the log, so a failure leaves its own
+            my $iter = "stress-ng --access $instances --timeout $stressor_timeout " .
+              "--metrics-brief --log-file $log.iter > /dev/null 2>&1";
+            my $loop = "i=0; rc=0; while [ \$i -lt $access_loop ]; do i=\$((i+1)); rm -f $log.iter; " .
+              "$iter; rc=\$?; mv -f $log.iter $log; [ \$rc -eq 0 ] || break; done; " .
+              "echo \"access loop: \$i of $access_loop iterations, last exit code \$rc\" > /tmp/access_loop_${dirname}.txt";
+            script_run($loop, timeout => $access_loop * ($stressor_timeout + 60));
+            if ($pcap_secs) {
+                select_serial_terminal;
+                script_run('pkill -INT -x tcpdump; sleep 2');
+                select_user_serial_terminal;
+            }
+            record_info("Access loop [$dirname]", script_output("cat /tmp/access_loop_${dirname}.txt", proceed_on_failure => 1));
+        } else {
+            my $run_stress_ng = "stress-ng --verbose --sequential $instances --timeout $stressor_timeout " .
+              "--class filesystem " .
+              "--metrics-brief --yaml $yaml --log-file $log";
 
-        if ($exclude) {
-            $run_stress_ng .= " --exclude $exclude";
-            record_info('Excluding stressor:', "$exclude");
+            if ($exclude) {
+                $run_stress_ng .= " --exclude $exclude";
+                record_info('Excluding stressor:', "$exclude");
+            }
+
+            script_run($run_stress_ng, timeout => $stressor_timeout * 200);
         }
-
-        my $ret = script_run($run_stress_ng, timeout => $stressor_timeout * 200);
 
         my $metrics = parse_stress_ng_log($log);
         record_info(
@@ -149,6 +171,8 @@ sub client {
             record_info('stress-ng', "No stressor passed on path: $path", result => 'fail');
             $result = 1;
         }
+        # the access loop hunts for one failure: keep it and its capture
+        last if $access_loop && $result;
     }
 
     barrier_wait('NFS_STRESS_NG_END');
@@ -160,16 +184,18 @@ sub client {
 
     select_serial_terminal;
     if ($pcap_secs) {
-        record_info('PCAP', script_output('ls -l /tmp/nfs_*.pcap; cat /tmp/tcpdump_*.log', proceed_on_failure => 1));
+        record_info('PCAP', script_output('ls -l /tmp/nfs_*.pcap*; cat /tmp/tcpdump_*.log', proceed_on_failure => 1));
         # keep openQA storage for the runs that matter
         if ($result != 0) {
-            my $pcaps = script_output('ls /tmp/nfs_*.pcap 2>/dev/null', proceed_on_failure => 1);
-            foreach my $pcap (grep { m{^/tmp/nfs_} } split ' ', $pcaps) {
+            my $pcaps = script_output('ls /tmp/nfs_*.pcap* 2>/dev/null', proceed_on_failure => 1);
+            foreach my $pcap (grep { m{^/tmp/nfs_.*\.pcap\d*$} } split ' ', $pcaps) {
                 script_run("gzip -1 -f $pcap", timeout => 300);
                 upload_logs("$pcap.gz", failok => 1, timeout => 600);
             }
         }
     }
+    record_info('fileid', script_output("dmesg | grep -i -e 'fileid changed' -e stale || true", proceed_on_failure => 1))
+      if $access_loop;
     script_run('nfsstat');
 }
 
@@ -270,6 +296,18 @@ first 1024 bytes of each packet) with C<tcpdump> for that long from the start
 of each stress-ng run. Stressors run in alphabetical order, so the capture
 covers the first ones, e.g. C<access>. The captures are uploaded gzipped only
 when stress-ng reports a failure. Defaults to unset: no capture.
+
+With C<NFS_STRESS_NG_ACCESS_LOOP>, the capture instead runs for the whole
+loop as a ring of four 200 MB files (C<.pcap0> to C<.pcap3>) and stops
+right after the loop, so it ends at the failing iteration.
+
+=head2 NFS_STRESS_NG_ACCESS_LOOP
+
+Client only. When set to a number N, run only the C<access> stressor, with
+C<NFS_STRESS_NG_INSTANCES> instances and C<NFS_STRESS_NG_TIMEOUT> seconds,
+up to N times on each export instead of the whole C<filesystem> class. The
+loop stops at the first failing iteration, whose log is kept, and the
+remaining exports are skipped. Defaults to unset: one run of the class.
 
 =head1 Barriers
 
